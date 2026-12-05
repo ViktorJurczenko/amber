@@ -1,5 +1,6 @@
 // Written by Neha Chakraborty, with assistance from Claude (Anthropic) via Claude Code.
 // Modified by Yuhan YANG, with assistance from Cursor.
+// Modified by Neha Chakraborty, with assistance from Claude (Anthropic) via Claude Code.
 
 package com.github.se.amber.ui.caregiver.parameters.savedPlaces
 
@@ -20,9 +21,12 @@ import com.github.se.amber.data.location.PlaceSearchRepository
 import com.github.se.amber.data.location.PlaceSearchRepositoryProvider
 import com.github.se.amber.data.profile.ProfileRepository
 import com.github.se.amber.data.profile.ProfileRepositoryProvider
+import com.github.se.amber.model.location.FoundPlace
 import com.github.se.amber.model.location.GeoLocation
 import com.github.se.amber.model.location.Place
+import com.github.se.amber.model.location.centerOrNull
 import com.github.se.amber.model.location.isPreciseWithin
+import com.github.se.amber.model.validation.InputValidation
 import com.github.se.amber.ui.theme.isPlaceQueryLongEnough
 import kotlin.coroutines.cancellation.CancellationException
 import kotlin.time.Duration
@@ -60,9 +64,10 @@ sealed interface SavedPlacesUIState {
   data class BlockingError(@param:StringRes val errorMsgRes: Int) : SavedPlacesUIState
 
   /**
-   * The saved [places], by name. While a place is being added: [searchResults] of the address
-   * search, [isSearching] while it runs, and [here] for "I'm here now". [errorMsgRes] is a message
-   * to show once, then clear with [SavedPlacesViewModel.clearErrorMsg].
+   * The saved [places], by name. While a place is being added: the address search's text
+   * [addQuery], cleaned as it is typed, [searchResults] of the search, [isSearching] while it runs,
+   * and [here] for "I'm here now". [errorMsgRes] is a message to show once, then clear with
+   * [SavedPlacesViewModel.clearErrorMsg].
    *
    * [feedLost] means the list stopped updating after an error: [places] are the last ones known.
    * The screen shows it with a Retry button calling [SavedPlacesViewModel.retry], the only way to
@@ -71,7 +76,8 @@ sealed interface SavedPlacesUIState {
    */
   data class Content(
       val places: List<Place>,
-      val searchResults: List<GeoLocation> = emptyList(),
+      val addQuery: String = "",
+      val searchResults: List<FoundPlace> = emptyList(),
       val isSearching: Boolean = false,
       val here: HereState = HereState.Idle,
       @param:StringRes val errorMsgRes: Int? = null,
@@ -188,7 +194,8 @@ class SavedPlacesViewModel(
   }
 
   private data class Form(
-      val searchResults: List<GeoLocation> = emptyList(),
+      val addQuery: String = "",
+      val searchResults: List<FoundPlace> = emptyList(),
       val isSearching: Boolean = false,
       val here: HereState = HereState.Idle,
   )
@@ -211,6 +218,7 @@ class SavedPlacesViewModel(
                   is Loaded.Places ->
                       SavedPlacesUIState.Content(
                           places = loaded.places,
+                          addQuery = form.addQuery,
                           searchResults = form.searchResults,
                           isSearching = form.isSearching,
                           here = form.here,
@@ -267,10 +275,30 @@ class SavedPlacesViewModel(
   }
 
   /**
+   * Sets the address search's text, cleaned by [InputValidation.PLACE_QUERY] as it is typed, and
+   * searches it.
+   */
+  fun setAddressQuery(query: String) {
+    val cleaned = InputValidation.PLACE_QUERY.clean(query)
+    form.value = form.value.copy(addQuery = cleaned)
+    searchAddress(cleaned)
+  }
+
+  /**
+   * Shows [place], picked from the places found, by its name in the address field, and drops the
+   * list. Typing means "I'm here now" is no longer the place to save.
+   */
+  fun pickSuggestion(place: FoundPlace) {
+    clearHere()
+    form.value = form.value.copy(addQuery = place.location.placeName.orEmpty())
+    searchAddress("")
+  }
+
+  /**
    * Looks up [query] as an address once typing pauses for [PLACE_SEARCH_DEBOUNCE]. A newer query
    * cancels the previous wait/search. A short or blank query clears the results at once. A result
    * (or its error toast) is applied only if [query] is still the text in the field, so a slow older
-   * search cannot replace a newer one.
+   * search cannot replace a newer one. It looks around the circle's saved places first.
    */
   fun searchAddress(query: String) {
     searchJob?.cancel()
@@ -284,7 +312,8 @@ class SavedPlacesViewModel(
     searchJob = viewModelScope.launch {
       delay(placeSearchDebounce)
       if (!isActive || addressQuery != query) return@launch
-      val result = placeSearchRepository.search(query)
+      val near = (loaded.value as? Loaded.Places)?.places?.map { it.location }?.centerOrNull()
+      val result = placeSearchRepository.searchNear(query, near)
       if (!isActive || addressQuery != query) return@launch
       form.value =
           form.value.copy(searchResults = result.getOrDefault(emptyList()), isSearching = false)

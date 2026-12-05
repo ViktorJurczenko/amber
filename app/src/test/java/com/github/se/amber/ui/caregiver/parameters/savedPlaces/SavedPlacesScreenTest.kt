@@ -1,4 +1,5 @@
 // Written by Yuhan YANG, with assistance from Cursor.
+// Modified by Neha Chakraborty, with assistance from Claude (Anthropic) via Claude Code.
 
 package com.github.se.amber.ui.caregiver.parameters.savedPlaces
 
@@ -9,12 +10,14 @@ import androidx.activity.result.ActivityResultRegistry
 import androidx.activity.result.ActivityResultRegistryOwner
 import androidx.activity.result.contract.ActivityResultContract
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.hasAnyAncestor
+import androidx.compose.ui.test.hasAnyDescendant
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.ComposeContentTestRule
@@ -39,10 +42,12 @@ import com.github.se.amber.data.location.PlaceSearchRepository
 import com.github.se.amber.data.location.PlaceSearchRepositoryProvider
 import com.github.se.amber.data.profile.ProfileRepository
 import com.github.se.amber.data.profile.ProfileRepositoryProvider
+import com.github.se.amber.model.location.FoundPlace
 import com.github.se.amber.model.location.GeoLocation
 import com.github.se.amber.model.location.Place
 import com.github.se.amber.model.location.TestPositions.GPS_ACCURACY_METERS
 import com.github.se.amber.model.location.TestPositions.LAUSANNE_FLON
+import com.github.se.amber.model.location.found
 import com.github.se.amber.model.user.Person
 import com.github.se.amber.model.user.Role
 import com.github.se.amber.model.user.UserProfile
@@ -57,10 +62,15 @@ import io.mockk.unmockkObject
 import io.mockk.verify
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.time.Duration
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.setMain
@@ -140,7 +150,7 @@ class SavedPlacesScreenTest {
   private fun createViewModel(
       places: FakePlacesRepository = FakePlacesRepository(),
       location: FakeLocationUpdatesRepository = FakeLocationUpdatesRepository(permission = true),
-      searchResults: List<GeoLocation> = listOf(lausanne),
+      searchResults: List<FoundPlace> = listOf(lausanne).found(),
   ): SavedPlacesViewModel {
     val profile =
         UserProfile(
@@ -157,7 +167,7 @@ class SavedPlacesScreenTest {
     every { active.activeCircleId(any(), any()) } returns flowOf("c1")
 
     val search = mockk<PlaceSearchRepository>()
-    coEvery { search.search(any()) } coAnswers
+    coEvery { search.searchNear(any(), any()) } coAnswers
         {
           Result.success(if ((args[0] as String).isBlank()) emptyList() else searchResults)
         }
@@ -209,10 +219,25 @@ class SavedPlacesScreenTest {
                 places = samplePlaces,
                 here = here,
                 isSearching = isSearching,
-                searchResults = searchResults,
+                searchResults = searchResults.found(),
             )
         )
-    every { viewModel.uiState } returns state
+    // The address typed so far, kept in the state shown as the real ViewModel does, whatever state
+    // the test shows next
+    val typed = MutableStateFlow(SavedPlacesUIState.Content(places = emptyList()))
+    every { viewModel.setAddressQuery(any()) } answers
+        {
+          typed.update { it.copy(addQuery = firstArg()) }
+        }
+    every { viewModel.pickSuggestion(any()) } answers
+        {
+          typed.update { it.copy(addQuery = firstArg<FoundPlace>().location.placeName.orEmpty()) }
+        }
+    every { viewModel.uiState } returns
+        combine(state, typed) { shown, text ->
+              (shown as? SavedPlacesUIState.Content)?.copy(addQuery = text.addQuery) ?: shown
+            }
+            .stateIn(CoroutineScope(Dispatchers.Unconfined), SharingStarted.Eagerly, state.value)
     setScreen(state.value, viewModel = viewModel)
     composeTestRule.onNodeWithTag(SavedPlacesTestTags.ADD_BUTTON).performClick()
     return state
@@ -390,7 +415,7 @@ class SavedPlacesScreenTest {
       state.value =
           SavedPlacesUIState.Content(
               places = samplePlaces,
-              searchResults = listOf(lausanne, GeoLocation(placeName = "Geneva")),
+              searchResults = listOf(lausanne, GeoLocation(placeName = "Geneva")).found(),
           )
     }
     composeTestRule.onNodeWithTag(SavedPlacesTestTags.suggestion(0)).assertIsDisplayed()
@@ -432,9 +457,12 @@ class SavedPlacesScreenTest {
   }
 
   @Test
-  fun add_chosenSuggestionIsSaved() {
+  fun add_chosenSuggestionShowsItsName_andSavesItsAddressUnderTheFamilysName() {
+    val migros = GeoLocation(lat = 46.5377, lng = 6.5773, placeName = "MIGROS")
+    val address = "Av. d'Epenex 4c, 1020 Renens"
     val repo = FakePlacesRepository(listOf(samplePlaces.first()))
-    val viewModel = createViewModel(places = repo)
+    val viewModel =
+        createViewModel(places = repo, searchResults = listOf(FoundPlace(migros, address)))
     setScreen(state = SavedPlacesUIState.Loading, viewModel = viewModel)
     waitUntilContent(viewModel)
 
@@ -442,11 +470,24 @@ class SavedPlacesScreenTest {
     field(SavedPlacesTestTags.ADD_NAME).performTextInput("Pharmacy")
     field(SavedPlacesTestTags.ADD_ADDRESS).performTextInput("Rue du Midi")
     waitUntilContent(viewModel) { it.searchResults.isNotEmpty() }
+    // the place found shows its own name, and its address under it to tell it apart
+    composeTestRule
+        .onNodeWithTag(SavedPlacesTestTags.suggestion(0), useUnmergedTree = true)
+        .assert(hasAnyDescendant(hasText("MIGROS")))
+    composeTestRule
+        .onNodeWithTag(SavedPlacesTestTags.SUGGESTION_ADDRESS, useUnmergedTree = true)
+        .assertTextEquals(address)
     composeTestRule.onNodeWithTag(SavedPlacesTestTags.suggestion(0)).performClick()
+    // the field shows the place found, but the saved place keeps its own name: its location keeps
+    // the address, which the list of saved places shows under that name
+    field(SavedPlacesTestTags.ADD_ADDRESS).assertTextEquals("MIGROS")
     composeTestRule.onNodeWithTag(SavedPlacesTestTags.ADD_SAVE).performClick()
     composeTestRule.waitForIdle()
 
-    assertEquals(lausanne, repo.saved().single { it.name == "Pharmacy" }.location)
+    assertEquals(
+        migros.copy(placeName = address),
+        repo.saved().single { it.name == "Pharmacy" }.location,
+    )
   }
 
   @Test
@@ -522,7 +563,7 @@ class SavedPlacesScreenTest {
   fun suggestionWithoutPlaceName_savesItsCoordinates() {
     val unnamed = GeoLocation(lat = 46.5, lng = 6.6, placeName = null)
     val repo = FakePlacesRepository(listOf(samplePlaces.first()))
-    val viewModel = createViewModel(places = repo, searchResults = listOf(unnamed))
+    val viewModel = createViewModel(places = repo, searchResults = listOf(unnamed).found())
     setScreen(state = SavedPlacesUIState.Loading, viewModel = viewModel)
     waitUntilContent(viewModel)
 

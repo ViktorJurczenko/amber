@@ -1,5 +1,6 @@
 // Written by Neha Chakraborty, with assistance from Claude (Anthropic) via Claude Code.
 // Modified by MeiliV, with assistance from OpenAI Codex.
+// Modified by Neha Chakraborty, with assistance from Claude (Anthropic) via Claude Code.
 
 package com.github.se.amber.ui.map
 
@@ -18,6 +19,7 @@ import com.github.se.amber.data.media.audio.AudioState
 import com.github.se.amber.data.profile.ProfileRepository
 import com.github.se.amber.model.circle.CareCircle
 import com.github.se.amber.model.location.DevicePosition
+import com.github.se.amber.model.location.FoundPlace
 import com.github.se.amber.model.location.GeoLocation
 import com.github.se.amber.model.location.MediaMarker
 import com.github.se.amber.model.location.NEARBY_EXIT_MARGIN_METERS
@@ -32,6 +34,8 @@ import com.github.se.amber.model.location.TestPositions.APPROXIMATE_ACCURACY_MET
 import com.github.se.amber.model.location.TestPositions.GPS_ACCURACY_METERS
 import com.github.se.amber.model.location.TestPositions.INDOOR_GPS_ACCURACY_METERS
 import com.github.se.amber.model.location.TestPositions.movedNorth
+import com.github.se.amber.model.location.found
+import com.github.se.amber.model.location.placeSearchNear
 import com.github.se.amber.model.location.toMediaMarkers
 import com.github.se.amber.model.media.MediaItem
 import com.github.se.amber.model.media.MediaRepository
@@ -104,7 +108,7 @@ class MediaMapViewModelTest {
   private val activeCircleRepository = FakeActiveCircleRepository("circle1")
   private val connectivity = FakeConnectivityMonitor(online = true)
   private val locationUpdates = FakeLocationUpdatesRepository(permission = true)
-  private val emptyPlaceSearch = PlaceSearchRepository { Result.success(emptyList()) }
+  private val emptyPlaceSearch = placeSearchNear { _, _ -> Result.success(emptyList()) }
 
   private val caregiver =
       UserProfile(
@@ -622,9 +626,9 @@ class MediaMapViewModelTest {
     val scheduler = useStandardDispatcher().scheduler
     val place = GeoLocation(lat = 46.52, lng = 6.63, placeName = "Lausanne")
     val searched = mutableListOf<String>()
-    val repository = PlaceSearchRepository { query ->
+    val repository = placeSearchNear { query, _ ->
       searched += query
-      Result.success(listOf(place))
+      Result.success(listOf(place).found())
     }
     val viewModel = createViewModel(placeSearch = repository)
 
@@ -634,7 +638,7 @@ class MediaMapViewModelTest {
     viewModel.updateSearchQuery("Lausanne")
     scheduler.advanceUntilIdle()
     assertEquals(listOf("Lausanne"), searched)
-    assertEquals(listOf(place), viewModel.placeSearchState.value.suggestions)
+    assertEquals(listOf(place).found(), viewModel.placeSearchState.value.suggestions)
 
     viewModel.selectPlace(GeoLocation(lat = 1.0, lng = 1.0, placeName = "Other"))
     assertNull(viewModel.placeSearchState.value.selectedPlace)
@@ -645,14 +649,39 @@ class MediaMapViewModelTest {
   }
 
   @Test
+  fun placeSearchLooksAroundThePatientOnceTheirPositionIsKnown() {
+    val scheduler = useStandardDispatcher().scheduler
+    val searchedAround = mutableListOf<GeoLocation?>()
+    val repository = placeSearchNear { _, near ->
+      searchedAround += near
+      Result.success(emptyList())
+    }
+    val viewModel = createViewModel(placeSearch = repository)
+
+    viewModel.updateSearchQuery("Migros")
+    scheduler.advanceUntilIdle()
+    viewModel.showMap()
+    locationUpdates.updates.value = LocationUpdate.Position(atLausannePin)
+    scheduler.runCurrent()
+    viewModel.updateSearchQuery("Migros Renens")
+    scheduler.advanceTimeBy(MAP_PLACE_SEARCH_DELAY_MILLIS)
+    scheduler.runCurrent()
+
+    assertEquals(
+        listOf(null, GeoLocation(lat = atLausannePin.lat, lng = atLausannePin.lng)),
+        searchedAround,
+    )
+  }
+
+  @Test
   fun failedPlaceSearchCanRetryAndEditingTheQueryClearsOldResults() {
     val scheduler = useStandardDispatcher().scheduler
     val place = GeoLocation(lat = 46.20, lng = 6.14, placeName = "Geneva")
     var calls = 0
-    val repository = PlaceSearchRepository {
+    val repository = placeSearchNear { _, _ ->
       calls++
       if (calls == 1) Result.failure(IllegalStateException("offline"))
-      else Result.success(listOf(place))
+      else Result.success(listOf(place).found())
     }
     val viewModel = createViewModel(placeSearch = repository)
 
@@ -664,7 +693,7 @@ class MediaMapViewModelTest {
     viewModel.retryPlaceSearch()
     scheduler.advanceUntilIdle()
     assertEquals(2, calls)
-    assertEquals(listOf(place), viewModel.placeSearchState.value.suggestions)
+    assertEquals(listOf(place).found(), viewModel.placeSearchState.value.suggestions)
 
     viewModel.updateSearchQuery("")
     assertEquals(MapPlaceSearchState(), viewModel.placeSearchState.value)
@@ -675,9 +704,9 @@ class MediaMapViewModelTest {
     val scheduler = useStandardDispatcher().scheduler
     val place = GeoLocation(lat = 46.52, lng = 6.63, placeName = "Lausanne")
     var calls = 0
-    val repository = PlaceSearchRepository {
+    val repository = placeSearchNear { _, _ ->
       calls++
-      Result.success(listOf(place))
+      Result.success(listOf(place).found())
     }
     val viewModel = createViewModel(placeSearch = repository)
 
@@ -688,7 +717,7 @@ class MediaMapViewModelTest {
     viewModel.retryPlaceSearch()
 
     assertEquals(1, calls)
-    assertEquals(listOf(place), viewModel.placeSearchState.value.suggestions)
+    assertEquals(listOf(place).found(), viewModel.placeSearchState.value.suggestions)
     assertFalse(viewModel.placeSearchState.value.isSearching)
 
     viewModel.selectPlace(place)
@@ -698,7 +727,7 @@ class MediaMapViewModelTest {
 
     assertEquals(2, calls)
     assertNull(viewModel.placeSearchState.value.selectedPlace)
-    assertEquals(listOf(place), viewModel.placeSearchState.value.suggestions)
+    assertEquals(listOf(place).found(), viewModel.placeSearchState.value.suggestions)
   }
 
   @Test
@@ -706,7 +735,9 @@ class MediaMapViewModelTest {
     val scheduler = useStandardDispatcher().scheduler
     val withoutCoordinates = GeoLocation(placeName = "Unknown place")
     val unnamed = GeoLocation(lat = 46.52, lng = 6.63)
-    val repository = PlaceSearchRepository { Result.success(listOf(withoutCoordinates, unnamed)) }
+    val repository = placeSearchNear { _, _ ->
+      Result.success(listOf(withoutCoordinates, unnamed).found())
+    }
     val viewModel = createViewModel(placeSearch = repository)
 
     viewModel.updateSearchQuery("Lausanne")
@@ -725,7 +756,7 @@ class MediaMapViewModelTest {
     val scheduler = useStandardDispatcher().scheduler
     val oldPlace = GeoLocation(lat = 46.52, lng = 6.63, placeName = "Lausanne")
     var lateResultReturned = false
-    val repository = PlaceSearchRepository { query ->
+    val repository = placeSearchNear { query, _ ->
       if (query == "Lausanne") {
         // Simulate a source that returns a response even after its request was cancelled.
         try {
@@ -733,7 +764,7 @@ class MediaMapViewModelTest {
         } catch (_: CancellationException) {
           lateResultReturned = true
         }
-        Result.success(listOf(oldPlace))
+        Result.success(listOf(oldPlace).found())
       } else {
         Result.success(emptyList())
       }
@@ -748,7 +779,7 @@ class MediaMapViewModelTest {
     scheduler.runCurrent()
 
     check(lateResultReturned) { "The old search didn't return after being cancelled" }
-    assertEquals(emptyList<GeoLocation>(), viewModel.placeSearchState.value.suggestions)
+    assertEquals(emptyList<FoundPlace>(), viewModel.placeSearchState.value.suggestions)
   }
 
   @Test
@@ -757,7 +788,7 @@ class MediaMapViewModelTest {
     val place = GeoLocation(lat = 46.52, lng = 6.63, placeName = "Lausanne")
     lateinit var finishOriginalSearch: () -> Unit
     var lateResultReturned = false
-    val repository = PlaceSearchRepository { query ->
+    val repository = placeSearchNear { query, _ ->
       if (query == "Lausanne") {
         // Not cancellable: this lookup still returns after the user edits the query.
         suspendCoroutine<Unit> { continuation ->
@@ -765,7 +796,7 @@ class MediaMapViewModelTest {
         }
         lateResultReturned = true
       }
-      Result.success(listOf(place))
+      Result.success(listOf(place).found())
     }
     val viewModel = createViewModel(placeSearch = repository)
     viewModel.updateSearchQuery("Lausanne")

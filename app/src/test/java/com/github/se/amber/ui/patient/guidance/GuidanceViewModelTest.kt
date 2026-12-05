@@ -11,7 +11,6 @@ import com.github.se.amber.data.directions.RouteError
 import com.github.se.amber.data.location.FakeLocationUpdatesRepository
 import com.github.se.amber.data.location.FakeMediaLocationRepository
 import com.github.se.amber.data.location.LocationUpdate
-import com.github.se.amber.data.location.PlaceSearchRepository
 import com.github.se.amber.data.profile.ProfileRepository
 import com.github.se.amber.model.appointment.Appointment
 import com.github.se.amber.model.calendar.DEFAULT_DURATION_MINUTES
@@ -35,6 +34,7 @@ import com.github.se.amber.model.directions.TestRoutes.moved
 import com.github.se.amber.model.directions.metersTo
 import com.github.se.amber.model.directions.progressAt
 import com.github.se.amber.model.location.DevicePosition
+import com.github.se.amber.model.location.FoundPlace
 import com.github.se.amber.model.location.GeoLocation
 import com.github.se.amber.model.location.MediaMarker
 import com.github.se.amber.model.location.Place
@@ -44,6 +44,8 @@ import com.github.se.amber.model.location.TestPlaces.JUST_INSIDE_SAME_PLACE_RADI
 import com.github.se.amber.model.location.TestPlaces.latitude
 import com.github.se.amber.model.location.TestPlaces.longitude
 import com.github.se.amber.model.location.TestPlaces.movedNorth
+import com.github.se.amber.model.location.centerOrNull
+import com.github.se.amber.model.location.placeSearchNear
 import com.github.se.amber.model.user.Person
 import com.github.se.amber.model.user.Role
 import com.github.se.amber.model.user.UserProfile
@@ -102,7 +104,7 @@ class GuidanceViewModelTest {
   private val savedPlaces = mockk<SavedPlacesRepository>()
   private val profiles = mockk<ProfileRepository>()
   private val activeCircle = mockk<ActiveCircleRepository>()
-  private var placeSearch = PlaceSearchRepository { Result.success(emptyList()) }
+  private var placeSearch = placeSearchNear { _, _ -> Result.success(emptyList()) }
 
   // Places to choose from, and what the search finds
   private val bakery = TestPlaces.LAUSANNE
@@ -134,7 +136,8 @@ class GuidanceViewModelTest {
       GuidanceViewModel(
           routeRepository = routes,
           locationUpdatesRepository = location,
-          placeSearchRepository = { placeSearch.search(it) },
+          placeSearchRepository =
+              placeSearchNear { query, near -> placeSearch.searchNear(query, near) },
           savedPlacesRepository = savedPlaces,
           mediaLocationRepository = pins,
           appointmentRepository = appointments,
@@ -210,8 +213,8 @@ class GuidanceViewModelTest {
 
   /** The search finds one place for each of [addresses], all at the aunt's. */
   private fun searchFinds(vararg addresses: String) {
-    placeSearch = PlaceSearchRepository {
-      Result.success(addresses.map { aunt.copy(placeName = it) })
+    placeSearch = placeSearchNear { _, _ ->
+      Result.success(addresses.map { FoundPlace(aunt, address = it) })
     }
   }
 
@@ -692,16 +695,48 @@ class GuidanceViewModelTest {
   }
 
   @Test
+  fun aSearchLooksAroundThePatient_orTheSavedPlacesWithoutTheirPosition_orNothing() {
+    val searchedAround = mutableListOf<GeoLocation?>()
+    placeSearch = placeSearchNear { _, near ->
+      searchedAround += near
+      Result.success(emptyList())
+    }
+    // No position comes in time, and no saved place: around nothing
+    createViewModel().type("Lausanne")
+    every { savedPlaces.observePlaces("circle1") } returns
+        flowOf(listOf(Place("a", "Aunt", aunt), Place("b", "Bakery", bakery)))
+    // An appointment and a memory are destinations too, but must not move the center
+    addAppointment("Doctor", now + hour, doctor)
+    pins.markers.value = mapOf("circle1" to listOf(pin("m1", lake, "Lake")))
+    createViewModel().type("Lausanne")
+    // With a position, around the patient, even an old imprecise one: they walk from there
+    moveTo(START, isLastKnown = true, accuracy = null)
+    val viewModel = createViewModel()
+    viewModel.type("Lausanne")
+    // Without the permission, or with the location off, the GPS isn't asked
+    location.permission = false
+    viewModel.type("Lausanne")
+    location.permission = true
+    location.updates.value = LocationUpdate.LocationOff
+    viewModel.type("Lausanne")
+
+    val savedCenter = listOf(aunt, bakery).centerOrNull()
+    val patient = GeoLocation(lat = START.lat, lng = START.lng)
+    assertEquals(listOf(null, savedCenter, patient, savedCenter, savedCenter), searchedAround)
+    assertFalse("the GPS stops once a search has its position", location.isRunning)
+  }
+
+  @Test
   fun typing_searchesOnceThePatientStops_keepsPlacesWithAPointAndAnAddress_andShowsFailures() {
     var searches = 0
-    placeSearch = PlaceSearchRepository {
+    placeSearch = placeSearchNear { _, _ ->
       searches++
       Result.success(
           listOf(
-              aunt.copy(placeName = "Lausanne, Switzerland"),
-              GeoLocation(placeName = "Nowhere"),
-              bakery.copy(placeName = ""),
-              doctor.copy(placeName = null),
+              FoundPlace(aunt, address = "Lausanne, Switzerland"),
+              FoundPlace(GeoLocation(placeName = "Nowhere"), address = "Nowhere"),
+              FoundPlace(bakery, address = ""),
+              FoundPlace(doctor, address = null),
           )
       )
     }
@@ -722,21 +757,23 @@ class GuidanceViewModelTest {
     assertFalse(viewModel.uiState.value.isSearching)
     assertFalse(viewModel.uiState.value.noSearchResults)
 
-    placeSearch = PlaceSearchRepository {
-      Result.success(listOf(GeoLocation(placeName = "Nowhere")))
+    placeSearch = placeSearchNear { _, _ ->
+      Result.success(listOf(FoundPlace(GeoLocation(placeName = "Nowhere"), address = "Nowhere")))
     }
     viewModel.type("Nowhere")
     assertTrue(viewModel.uiState.value.noSearchResults)
     viewModel.setSearchQuery("Nowhere at all")
     assertFalse(viewModel.uiState.value.noSearchResults)
 
-    placeSearch = PlaceSearchRepository { Result.failure(IllegalStateException("offline")) }
+    placeSearch = placeSearchNear { _, _ -> Result.failure(IllegalStateException("offline")) }
     viewModel.type("Renens")
     assertEquals(R.string.guidanceSearchError, viewModel.uiState.value.searchErrorRes)
     assertFalse(viewModel.uiState.value.isSearching)
 
     searchFinds("Renens")
     viewModel.retryPlaceSearch()
+    // Without a position yet, the search first waits SEARCH_POSITION_WAIT for one
+    dispatcher.scheduler.advanceUntilIdle()
     assertNull(viewModel.uiState.value.searchErrorRes)
     assertEquals(listOf("Renens"), viewModel.uiState.value.searchResults.map { it.name })
   }
@@ -744,9 +781,9 @@ class GuidanceViewModelTest {
   @Test
   fun aQueryTooShort_isNotSearched_andClearsTheResults() {
     var searches = 0
-    placeSearch = PlaceSearchRepository {
+    placeSearch = placeSearchNear { _, _ ->
       searches++
-      Result.success(listOf(aunt.copy(placeName = "Lausanne")))
+      Result.success(listOf(FoundPlace(aunt, address = "Lausanne")))
     }
     val viewModel = createViewModel()
     viewModel.type("Lausanne")
@@ -762,8 +799,8 @@ class GuidanceViewModelTest {
   @Test
   fun aQueryTooLong_isCut_andTheCutQueryIsSearched() {
     val searched = mutableListOf<String>()
-    placeSearch = PlaceSearchRepository {
-      searched += it
+    placeSearch = placeSearchNear { query, _ ->
+      searched += query
       Result.success(emptyList())
     }
     val viewModel = createViewModel()
@@ -777,15 +814,15 @@ class GuidanceViewModelTest {
 
   @Test
   fun anOlderSearchFinishingLate_doesNotReplaceTheNewerOne() {
-    val older = CompletableDeferred<Result<List<GeoLocation>>>()
-    placeSearch = PlaceSearchRepository { older.await() }
+    val older = CompletableDeferred<Result<List<FoundPlace>>>()
+    placeSearch = placeSearchNear { _, _ -> older.await() }
     val viewModel = createViewModel()
     viewModel.type("Lau")
     assertTrue(viewModel.uiState.value.isSearching)
 
     searchFinds("Lausanne")
     viewModel.type("Lausanne")
-    older.complete(Result.success(listOf(bakery.copy(placeName = "Laupen"))))
+    older.complete(Result.success(listOf(FoundPlace(bakery, address = "Laupen"))))
 
     assertEquals(listOf("Lausanne"), viewModel.uiState.value.searchResults.map { it.name })
     assertFalse(viewModel.uiState.value.isSearching)
@@ -857,13 +894,13 @@ class GuidanceViewModelTest {
 
   @Test
   fun retryingAfterNothingFound_doesNotShowNothingFoundWhileSearching() {
-    val retried = CompletableDeferred<Result<List<GeoLocation>>>()
-    placeSearch = PlaceSearchRepository { Result.success(emptyList()) }
+    val retried = CompletableDeferred<Result<List<FoundPlace>>>()
+    placeSearch = placeSearchNear { _, _ -> Result.success(emptyList()) }
     val viewModel = createViewModel()
     viewModel.type("Nowhere")
     assertTrue(viewModel.uiState.value.noSearchResults)
 
-    placeSearch = PlaceSearchRepository { retried.await() }
+    placeSearch = placeSearchNear { _, _ -> retried.await() }
     viewModel.retryPlaceSearch()
 
     assertTrue(viewModel.uiState.value.isSearching)

@@ -2,6 +2,7 @@
 // Modified by Neha Chakraborty, with assistance from Claude (Anthropic) via Claude Code.
 // Modified by MeiliV, with assistance from OpenAI Codex.
 // Modified by Yuhan YANG, with assistance from Cursor.
+// Modified by Neha Chakraborty, with assistance from Claude (Anthropic) via Claude Code.
 
 package com.github.se.amber.ui.map
 
@@ -258,7 +259,7 @@ fun MapScreen(
           onSearch = {
             placeSearchState.suggestions.firstOrNull()?.let { place ->
               focusManager.clearFocus() // Clear focus to dismiss the keyboard
-              viewModel.selectPlace(place)
+              viewModel.selectPlace(place.location)
             }
           },
       )

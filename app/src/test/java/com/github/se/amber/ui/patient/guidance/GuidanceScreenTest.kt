@@ -45,7 +45,6 @@ import com.github.se.amber.data.location.FakeMediaLocationRepository
 import com.github.se.amber.data.location.LocationUpdate
 import com.github.se.amber.data.location.LocationUpdatesRepositoryProvider
 import com.github.se.amber.data.location.MediaLocationRepositoryProvider
-import com.github.se.amber.data.location.PlaceSearchRepository
 import com.github.se.amber.data.location.PlaceSearchRepositoryProvider
 import com.github.se.amber.data.profile.ProfileRepository
 import com.github.se.amber.data.profile.ProfileRepositoryProvider
@@ -60,9 +59,11 @@ import com.github.se.amber.model.directions.TestRoutes.OFF_FIRST_LEG
 import com.github.se.amber.model.directions.TestRoutes.START
 import com.github.se.amber.model.directions.TestRoutes.moved
 import com.github.se.amber.model.location.DevicePosition
+import com.github.se.amber.model.location.FoundPlace
 import com.github.se.amber.model.location.GeoLocation
 import com.github.se.amber.model.location.MediaMarker
 import com.github.se.amber.model.location.Place
+import com.github.se.amber.model.location.placeSearchNear
 import com.github.se.amber.model.user.Person
 import com.github.se.amber.model.user.Role
 import com.github.se.amber.model.user.UserProfile
@@ -124,10 +125,10 @@ class GuidanceScreenTest {
   private val activeCircle = mockk<ActiveCircleRepository>()
   private val pins = FakeMediaLocationRepository()
   private val permissions = FakePermissionRegistryOwner()
-  private var search = PlaceSearchRepository { Result.success(emptyList()) }
+  private var search = placeSearchNear { _, _ -> Result.success(emptyList()) }
   private val pharmacy = Place("pharmacy", "Pharmacy", GeoLocation(END.lat, END.lng))
   private val lake = MediaMarker("lake", START.lat, START.lng, "The lake", emptyList())
-  private val foundAddress = GeoLocation(END.lat, END.lng, "Rue de Bourg")
+  private val foundAddress = FoundPlace(GeoLocation(END.lat, END.lng), address = "Rue de Bourg")
   private val accuracy = (GUIDANCE_MAX_ACCURACY_METERS / 2).toFloat()
   private var backs = 0
 
@@ -151,7 +152,7 @@ class GuidanceScreenTest {
       GuidanceViewModel(
           routeRepository = routes,
           locationUpdatesRepository = location,
-          placeSearchRepository = { search.search(it) },
+          placeSearchRepository = placeSearchNear { query, near -> search.searchNear(query, near) },
           savedPlacesRepository = savedPlaces,
           mediaLocationRepository = pins,
           appointmentRepository = FakeAppointmentRepository(ZoneOffset.UTC),
@@ -202,7 +203,9 @@ class GuidanceScreenTest {
     every { LocationUpdatesRepositoryProvider.default } returns
         LocationUpdatesRepositoryProvider { location }
     every { PlaceSearchRepositoryProvider.default } returns
-        PlaceSearchRepositoryProvider { PlaceSearchRepository { search.search(it) } }
+        PlaceSearchRepositoryProvider {
+          placeSearchNear { query, near -> search.searchNear(query, near) }
+        }
     every { SavedPlacesRepositoryProvider.default } returns
         SavedPlacesRepositoryProvider { savedPlaces }
     every { MediaLocationRepositoryProvider.default } returns
@@ -387,13 +390,13 @@ class GuidanceScreenTest {
   fun typing_showsItIsSearching_thenTheFoundPlaces_orWhyItFailed_orThatNoneWasFound() {
     every { savedPlaces.observePlaces("circle1") } returns flowOf(emptyList())
     pins.markers.value = emptyMap()
-    val found = CompletableDeferred<Result<List<GeoLocation>>>()
-    search = PlaceSearchRepository { found.await() }
+    val found = CompletableDeferred<Result<List<FoundPlace>>>()
+    search = placeSearchNear { _, _ -> found.await() }
     setScreen()
     composeTestRule.onNodeWithTag(GuidanceTestTags.NO_DESTINATIONS).assertIsDisplayed()
 
     val typed = "Bourg"
-    val address = checkNotNull(foundAddress.placeName)
+    val address = checkNotNull(foundAddress.address)
     composeTestRule.onNodeWithTag(GuidanceTestTags.SEARCH_FIELD).performTextInput(typed)
     composeTestRule.onNodeWithTag(GuidanceTestTags.SEARCHING).assertIsDisplayed()
     found.complete(Result.success(listOf(foundAddress)))
@@ -406,14 +409,14 @@ class GuidanceScreenTest {
         .assertIsDisplayed()
     composeTestRule.onNodeWithTag(PatientUtilsTestTags.DIALOG_DISMISS).performClick()
 
-    search = PlaceSearchRepository { Result.failure(IllegalStateException("offline")) }
+    search = placeSearchNear { _, _ -> Result.failure(IllegalStateException("offline")) }
     composeTestRule.onNodeWithTag(GuidanceTestTags.SEARCH_FIELD).performTextReplacement("Bourg-en")
     waitFor(hasTestTag(GuidanceTestTags.SEARCH_ERROR))
     composeTestRule
         .onNodeWithTag(GuidanceTestTags.SEARCH_ERROR)
         .assertTextEquals(string(R.string.guidanceSearchError))
 
-    search = PlaceSearchRepository { Result.success(emptyList()) }
+    search = placeSearchNear { _, _ -> Result.success(emptyList()) }
     composeTestRule.onNodeWithTag(GuidanceTestTags.SEARCH_RETRY).performClick()
     composeTestRule.onNodeWithTag(GuidanceTestTags.NO_SEARCH_RESULTS).assertIsDisplayed()
     assertTrue(

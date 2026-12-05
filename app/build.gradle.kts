@@ -265,10 +265,12 @@ configurations
     .configureEach { exclude(group = "com.google.protobuf", module = "protobuf-lite") }
 
 tasks.withType<Test> {
-  // FirebaseRouteRepositoryTest reads the function's answer and its timeout from functions/, so the
-  // tests run again when they change
+  // FirebaseRouteRepositoryTest and FirebasePlaceSearchRepositoryTest read the functions' answers
+  // and timeouts from functions/, so the tests run again when they change
   inputs.file(rootProject.file("functions/test/fixtures/walkingRoute.json"))
   inputs.file(rootProject.file("functions/src/walkingRoute.js"))
+  inputs.file(rootProject.file("functions/test/fixtures/placeSearch.json"))
+  inputs.file(rootProject.file("functions/src/placeSearch.js"))
   // Configure Jacoco for each tests
   configure<JacocoTaskExtension> {
     isIncludeNoLocationClasses = true

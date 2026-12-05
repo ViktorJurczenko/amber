@@ -1,5 +1,6 @@
 // Written by Neha Chakraborty, with assistance from Claude (Anthropic) via Claude Code.
 // Modified by Yuhan YANG, with assistance from Cursor.
+// Modified by Neha Chakraborty, with assistance from Claude (Anthropic) via Claude Code.
 
 package com.github.se.amber.ui.caregiver.parameters.savedPlaces
 
@@ -18,15 +19,20 @@ import com.github.se.amber.data.location.PlaceSearchRepository
 import com.github.se.amber.data.location.PlaceSearchRepositoryProvider
 import com.github.se.amber.data.profile.ProfileRepository
 import com.github.se.amber.data.profile.ProfileRepositoryProvider
+import com.github.se.amber.model.location.FoundPlace
 import com.github.se.amber.model.location.GeoLocation
+import com.github.se.amber.model.location.LAUSANNE_ADDRESS
 import com.github.se.amber.model.location.Place
 import com.github.se.amber.model.location.TestPlaces.GENEVA
 import com.github.se.amber.model.location.TestPlaces.LAUSANNE
 import com.github.se.amber.model.location.TestPositions.APPROXIMATE_ACCURACY_METERS
 import com.github.se.amber.model.location.TestPositions.GPS_ACCURACY_METERS
 import com.github.se.amber.model.location.TestPositions.LAUSANNE_FLON
+import com.github.se.amber.model.location.centerOrNull
+import com.github.se.amber.model.location.found
 import com.github.se.amber.model.user.Role
 import com.github.se.amber.model.user.UserProfile
+import com.github.se.amber.model.validation.InputValidation
 import io.mockk.coEvery
 import io.mockk.every
 import io.mockk.mockk
@@ -72,13 +78,23 @@ class SavedPlacesViewModelTest {
 
   /** An address search that answers each query when the test completes [answers] for it. */
   private class FakePlaceSearch : PlaceSearchRepository {
-    val answers = mutableMapOf<String, CompletableDeferred<Result<List<GeoLocation>>>>()
+    val answers = mutableMapOf<String, CompletableDeferred<Result<List<FoundPlace>>>>()
+    /** Where each query was searched around, by query. */
+    val near = mutableMapOf<String, GeoLocation?>()
 
-    override suspend fun search(query: String) =
-        answers.getOrPut(query) { CompletableDeferred() }.await()
+    // Saved places searches with searchNear, for the names and addresses apart
+    override suspend fun search(query: String) = error("saved places searches with searchNear")
+
+    override suspend fun searchNear(query: String, near: GeoLocation?): Result<List<FoundPlace>> {
+      this.near[query] = near
+      return answers.getOrPut(query) { CompletableDeferred() }.await()
+    }
   }
 
   private val dispatcher = UnconfinedTestDispatcher()
+
+  /** A zero-width space: invisible, so a user can only paste it, and the rules remove it. */
+  private val invisible = "\u200B"
   private val circles = FakePlacesRepository()
   private val profiles = mockk<ProfileRepository>()
   private val activeCircle = FakeActiveCircleRepository("circle1")
@@ -335,6 +351,29 @@ class SavedPlacesViewModelTest {
       }
 
   @Test
+  fun addressSearch_cleansWhatIsTyped_andSearchesTheCleanedText() =
+      runTest(dispatcher) {
+        val viewModel = createViewModel()
+
+        // An invisible character a user can only paste goes, and the cleaned text is searched
+        viewModel.setAddressQuery("Rue$invisible du Midi")
+        assertEquals("Rue du Midi", viewModel.content.addQuery)
+        assertTrue(search.answers.containsKey("Rue du Midi"))
+        // Typing stops at the rule's limit
+        viewModel.setAddressQuery("R".repeat(InputValidation.PLACE_QUERY_MAX_LENGTH + 1))
+        assertEquals(InputValidation.PLACE_QUERY_MAX_LENGTH, viewModel.content.addQuery.length)
+
+        // Picking a place found shows its name and drops the list; closing the form forgets it
+        viewModel.setAddressQuery("Lausanne")
+        search.answers.getValue("Lausanne").complete(Result.success(listOf(LAUSANNE).found()))
+        viewModel.pickSuggestion(FoundPlace(LAUSANNE, LAUSANNE_ADDRESS))
+        assertEquals(LAUSANNE.placeName, viewModel.content.addQuery)
+        assertTrue(viewModel.content.searchResults.isEmpty())
+        viewModel.closeForm()
+        assertEquals("", viewModel.content.addQuery)
+      }
+
+  @Test
   fun failedWritesChangeNothingAndSaySoEveryTime() =
       runTest(dispatcher) {
         val viewModel = createViewModel()
@@ -359,9 +398,31 @@ class SavedPlacesViewModelTest {
         val viewModel = createViewModel()
         viewModel.searchAddress("Lausanne")
         assertTrue(viewModel.content.isSearching)
-        search.answers.getValue("Lausanne").complete(Result.success(listOf(LAUSANNE)))
+        search.answers.getValue("Lausanne").complete(Result.success(listOf(LAUSANNE).found()))
         assertFalse(viewModel.content.isSearching)
-        assertEquals(listOf(LAUSANNE), viewModel.content.searchResults)
+        assertEquals(listOf(LAUSANNE).found(), viewModel.content.searchResults)
+      }
+
+  @Test
+  fun addressSearch_looksAroundTheCirclesSavedPlaces_orAroundNothingWithoutAnyOrBeforeTheyLoad() =
+      runTest(dispatcher) {
+        val viewModel = createViewModel()
+        viewModel.searchAddress("Lausanne")
+        assertEquals(
+            listOf(bakery, home).map { it.location }.centerOrNull(),
+            search.near["Lausanne"],
+        )
+
+        circles.places.value = mapOf("circle1" to emptyList())
+        viewModel.searchAddress("Geneva")
+        assertTrue(search.near.containsKey("Geneva"))
+        assertNull(search.near["Geneva"])
+
+        // No active circle: no places loaded to look around
+        activeCircle.activeId.emit(null)
+        viewModel.searchAddress("Zurich")
+        assertTrue(search.near.containsKey("Zurich"))
+        assertNull(search.near["Zurich"])
       }
 
   @Test
@@ -371,7 +432,7 @@ class SavedPlacesViewModelTest {
         viewModel.searchAddress("Geneva")
         search.answers.getValue("Geneva").complete(Result.failure(IllegalStateException()))
         assertFalse(viewModel.content.isSearching)
-        assertEquals(emptyList<GeoLocation>(), viewModel.content.searchResults)
+        assertEquals(emptyList<FoundPlace>(), viewModel.content.searchResults)
         assertEquals(R.string.savedPlacesErrorSearch, viewModel.content.errorMsgRes)
       }
 
@@ -381,10 +442,10 @@ class SavedPlacesViewModelTest {
         val viewModel = createViewModel()
         viewModel.searchAddress("Lau")
         viewModel.searchAddress("Lausanne Flon")
-        search.answers["Lau"]?.complete(Result.success(listOf(GENEVA)))
+        search.answers["Lau"]?.complete(Result.success(listOf(GENEVA).found()))
         assertTrue(viewModel.content.isSearching)
-        search.answers.getValue("Lausanne Flon").complete(Result.success(listOf(LAUSANNE)))
-        assertEquals(listOf(LAUSANNE), viewModel.content.searchResults)
+        search.answers.getValue("Lausanne Flon").complete(Result.success(listOf(LAUSANNE).found()))
+        assertEquals(listOf(LAUSANNE).found(), viewModel.content.searchResults)
       }
 
   @Test
@@ -397,8 +458,8 @@ class SavedPlacesViewModelTest {
         stale.complete(Result.failure(IllegalStateException("stale")))
         assertNull(viewModel.content.errorMsgRes)
         assertTrue(viewModel.content.isSearching)
-        search.answers.getValue("Bern").complete(Result.success(listOf(GENEVA)))
-        assertEquals(listOf(GENEVA), viewModel.content.searchResults)
+        search.answers.getValue("Bern").complete(Result.success(listOf(GENEVA).found()))
+        assertEquals(listOf(GENEVA).found(), viewModel.content.searchResults)
       }
 
   @Test
@@ -406,13 +467,19 @@ class SavedPlacesViewModelTest {
       runTest(dispatcher) {
         val swallowing =
             object : PlaceSearchRepository {
-              val gates = mutableMapOf<String, CompletableDeferred<Result<List<GeoLocation>>>>()
+              val gates = mutableMapOf<String, CompletableDeferred<Result<List<FoundPlace>>>>()
 
-              override suspend fun search(query: String): Result<List<GeoLocation>> =
+              override suspend fun search(query: String) =
+                  error("saved places searches with searchNear")
+
+              override suspend fun searchNear(
+                  query: String,
+                  near: GeoLocation?,
+              ): Result<List<FoundPlace>> =
                   try {
                     gates.getOrPut(query) { CompletableDeferred() }.await()
                   } catch (_: CancellationException) {
-                    Result.success(listOf(GENEVA))
+                    Result.success(listOf(GENEVA).found())
                   }
             }
         val viewModel = createViewModel(placeSearchRepository = swallowing)
@@ -421,9 +488,9 @@ class SavedPlacesViewModelTest {
         viewModel.searchAddress("Bern")
 
         assertTrue(viewModel.content.isSearching)
-        assertEquals(emptyList<GeoLocation>(), viewModel.content.searchResults)
-        swallowing.gates.getValue("Bern").complete(Result.success(listOf(LAUSANNE)))
-        assertEquals(listOf(LAUSANNE), viewModel.content.searchResults)
+        assertEquals(emptyList<FoundPlace>(), viewModel.content.searchResults)
+        swallowing.gates.getValue("Bern").complete(Result.success(listOf(LAUSANNE).found()))
+        assertEquals(listOf(LAUSANNE).found(), viewModel.content.searchResults)
       }
 
   @Test
@@ -431,18 +498,18 @@ class SavedPlacesViewModelTest {
       runTest(dispatcher) {
         val viewModel = createViewModel()
         viewModel.searchAddress("Lausanne")
-        search.answers.getValue("Lausanne").complete(Result.success(listOf(LAUSANNE)))
-        assertEquals(listOf(LAUSANNE), viewModel.content.searchResults)
+        search.answers.getValue("Lausanne").complete(Result.success(listOf(LAUSANNE).found()))
+        assertEquals(listOf(LAUSANNE).found(), viewModel.content.searchResults)
 
         viewModel.searchAddress("La")
-        assertEquals(emptyList<GeoLocation>(), viewModel.content.searchResults)
+        assertEquals(emptyList<FoundPlace>(), viewModel.content.searchResults)
         assertFalse(viewModel.content.isSearching)
 
         // Same completed answer is reused; only the clear-on-blank path matters here.
         viewModel.searchAddress("Lausanne")
-        assertEquals(listOf(LAUSANNE), viewModel.content.searchResults)
+        assertEquals(listOf(LAUSANNE).found(), viewModel.content.searchResults)
         viewModel.searchAddress(" ")
-        assertEquals(emptyList<GeoLocation>(), viewModel.content.searchResults)
+        assertEquals(emptyList<FoundPlace>(), viewModel.content.searchResults)
         assertFalse(viewModel.content.isSearching)
       }
 
@@ -477,9 +544,9 @@ class SavedPlacesViewModelTest {
       advanceTimeBy(1)
       runCurrent()
       assertTrue(search.answers.containsKey("Lausanne"))
-      search.answers.getValue("Lausanne").complete(Result.success(listOf(LAUSANNE)))
+      search.answers.getValue("Lausanne").complete(Result.success(listOf(LAUSANNE).found()))
       advanceUntilIdle()
-      assertEquals(listOf(LAUSANNE), viewModel.content.searchResults)
+      assertEquals(listOf(LAUSANNE).found(), viewModel.content.searchResults)
 
       // A newer keystroke restarts the pause
       search.answers.clear()

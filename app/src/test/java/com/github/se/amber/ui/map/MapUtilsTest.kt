@@ -1,6 +1,6 @@
 // Written by MeiliV, with assistance from OpenAI Codex.
-// Modified by Neha Chakraborty, with assistance from Claude (Anthropic) via Claude Code.
 // Modified by MeiliV, with assistance from OpenAI Codex.
+// Modified by Neha Chakraborty, with assistance from Claude (Anthropic) via Claude Code.
 
 package com.github.se.amber.ui.map
 
@@ -23,7 +23,10 @@ import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.github.se.amber.R
 import com.github.se.amber.model.location.DevicePosition
+import com.github.se.amber.model.location.FoundPlace
 import com.github.se.amber.model.location.GeoLocation
+import com.github.se.amber.model.location.LAUSANNE_ADDRESS
+import com.github.se.amber.model.location.found
 import com.github.se.amber.ui.theme.AmberAppTheme
 import com.github.se.amber.ui.theme.MIN_PLACE_QUERY_LENGTH
 import java.util.Locale
@@ -160,13 +163,19 @@ class MapUtilsTest {
     state.value =
         MapPlaceSearchState(
             query = "Lausanne",
-            suggestions = listOf(lausanne, geneva),
+            suggestions =
+                listOf(FoundPlace(lausanne, address = LAUSANNE_ADDRESS), FoundPlace(geneva)),
             hasSearched = true,
         )
     composeTestRule
         .onNodeWithText(context.getString(R.string.locationSearching))
         .assertDoesNotExist()
     composeTestRule.onAllNodesWithTag(MapTestTags.SUGGESTION).assertCountEquals(2)
+    // the address under the name tells places of the same name apart; without one, no empty line
+    composeTestRule
+        .onAllNodesWithTag(MapTestTags.SUGGESTION_ADDRESS, useUnmergedTree = true)
+        .assertCountEquals(1)[0]
+        .assertTextEquals(LAUSANNE_ADDRESS)
     composeTestRule.onAllNodesWithTag(MapTestTags.SUGGESTION)[1].performClick()
     assertEquals(geneva, selected)
 
@@ -179,7 +188,7 @@ class MapUtilsTest {
     val place = GeoLocation(lat = 46.52, lng = 6.63)
     var selected = false
     composeTestRule.setContent {
-      AmberAppTheme { MapPlaceSuggestion(place = place, onClick = { selected = true }) }
+      AmberAppTheme { MapPlaceSuggestion(place = FoundPlace(place), onClick = { selected = true }) }
     }
 
     composeTestRule.onNodeWithTag(MapTestTags.SUGGESTION).performClick()
@@ -235,7 +244,8 @@ class MapUtilsTest {
     state.value =
         MapPlaceSearchState(
             query = "Geneva",
-            suggestions = listOf(GeoLocation(lat = 46.52, lng = 6.63, placeName = "Lausanne")),
+            suggestions =
+                listOf(GeoLocation(lat = 46.52, lng = 6.63, placeName = "Lausanne")).found(),
             searchFailed = true,
         )
     composeTestRule

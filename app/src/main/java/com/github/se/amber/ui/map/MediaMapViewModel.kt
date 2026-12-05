@@ -1,5 +1,6 @@
 // Written by Neha Chakraborty, with assistance from Claude (Anthropic) via Claude Code.
 // Modified by MeiliV, with assistance from OpenAI Codex.
+// Modified by Neha Chakraborty, with assistance from Claude (Anthropic) via Claude Code.
 
 package com.github.se.amber.ui.map
 
@@ -29,6 +30,7 @@ import com.github.se.amber.data.profile.ProfileRepository
 import com.github.se.amber.data.profile.ProfileRepositoryProvider
 import com.github.se.amber.model.circle.CareCircle
 import com.github.se.amber.model.location.DevicePosition
+import com.github.se.amber.model.location.FoundPlace
 import com.github.se.amber.model.location.GeoLocation
 import com.github.se.amber.model.location.MediaMarker
 import com.github.se.amber.model.location.NEARBY_EXIT_MARGIN_METERS
@@ -172,7 +174,7 @@ sealed interface MapRecenterAction {
  * [selectedPlace] closes the suggestion popup while keeping its name in [query].
  *
  * @param query Current text shown in the search field.
- * @param suggestions Places returned for the current query.
+ * @param suggestions Places returned for the current query, each with its address.
  * @param selectedPlace Place chosen by the user, if any.
  * @param isSearching Whether a place lookup is in progress.
  * @param searchFailed Whether the latest lookup failed and can be retried.
@@ -181,7 +183,7 @@ sealed interface MapRecenterAction {
  */
 data class MapPlaceSearchState(
     val query: String = "",
-    val suggestions: List<GeoLocation> = emptyList(),
+    val suggestions: List<FoundPlace> = emptyList(),
     val selectedPlace: GeoLocation? = null,
     val isSearching: Boolean = false,
     val searchFailed: Boolean = false,
@@ -466,10 +468,12 @@ class MediaMapViewModel(
   /**
    * Picks a suggested point; the screen moves the camera after observing [placeSearchState].
    *
-   * @param place A currently shown suggestion with valid coordinates; other places are ignored.
+   * @param place The location of a currently shown suggestion with valid coordinates; other places
+   *   are ignored.
    */
   fun selectPlace(place: GeoLocation) {
-    if (place !in _placeSearchState.value.suggestions || place.pointOrNull() == null) return
+    val isShown = _placeSearchState.value.suggestions.any { it.location == place }
+    if (!isShown || place.pointOrNull() == null) return
     _placeSearchState.value =
         MapPlaceSearchState(
             query = place.placeName.orEmpty(),
@@ -479,8 +483,9 @@ class MediaMapViewModel(
   }
 
   /**
-   * Runs only the latest lookup after the patient pauses typing. The query check also discards a
-   * response if the user edited or selected a place in the meantime.
+   * Runs only the latest lookup after the patient pauses typing, around their position when it is
+   * known. The query check also discards a response if the user edited or selected a place in the
+   * meantime.
    *
    * @param query Cleaned search text sent to the place repository.
    */
@@ -488,7 +493,7 @@ class MediaMapViewModel(
     placeSearchJob?.cancel()
     placeSearchJob = viewModelScope.launch {
       delay(MAP_PLACE_SEARCH_DELAY_MILLIS.milliseconds)
-      val result = placeSearchRepository.search(query)
+      val result = placeSearchRepository.searchNear(query, near = devicePositionOrNull())
       val current = _placeSearchState.value
       if (current.query != query || current.selectedPlace != null) return@launch
       _placeSearchState.value =
@@ -506,6 +511,12 @@ class MediaMapViewModel(
           )
     }
   }
+
+  /** Where the patient is, or was last, to search around it; null before any position. */
+  private fun devicePositionOrNull(): GeoLocation? =
+      (locationState.value as? MediaMapLocationState.Located)?.position?.let {
+        GeoLocation(lat = it.lat, lng = it.lng)
+      }
 
   /** Marks the camera move to the selected place as handled, so it isn't replayed. */
   fun onCameraTargetHandled() {

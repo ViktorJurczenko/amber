@@ -38,14 +38,17 @@ import com.github.se.amber.model.directions.maneuverAfter
 import com.github.se.amber.model.directions.progressAt
 import com.github.se.amber.model.directions.toRoutePointOrNull
 import com.github.se.amber.model.location.DevicePosition
+import com.github.se.amber.model.location.FoundPlace
 import com.github.se.amber.model.location.GeoLocation
 import com.github.se.amber.model.location.MediaMarker
 import com.github.se.amber.model.location.Place
+import com.github.se.amber.model.location.centerOrNull
 import com.github.se.amber.model.location.pointOrNull
 import com.github.se.amber.model.validation.InputValidation
 import com.github.se.amber.ui.theme.isPlaceQueryLongEnough
 import java.time.Instant
 import kotlin.time.Duration.Companion.milliseconds
+import kotlin.time.Duration.Companion.seconds
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
@@ -57,6 +60,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.filterIsInstance
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
@@ -64,6 +68,7 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 
 /**
  * How many positions in a row must be off the route before a new route is asked for. One alone may
@@ -97,6 +102,12 @@ internal const val GUIDANCE_APPOINTMENT_DAYS = 1
 
 /** How long the patient must stop typing before their search is sent. */
 private val SEARCH_DEBOUNCE = 300.milliseconds
+
+/**
+ * How long a search waits for the patient's position, to look around where they are. Past it, the
+ * search looks around their saved places instead, rather than keep the patient waiting.
+ */
+internal val SEARCH_POSITION_WAIT = 1.seconds
 
 private const val TAG = "GuidanceViewModel"
 
@@ -226,7 +237,8 @@ data class GuidanceUIState(
  * each new position moves the guidance on: the next step, a new route when they keep walking the
  * wrong way, and arrival. The GPS only runs while finding the first position and while guiding, and
  * stops on arrival, on a problem, and when the patient stops. Locking the phone doesn't stop it, so
- * the guidance is still there when the patient unlocks it.
+ * the guidance is still there when the patient unlocks it. A search also reads one position, for at
+ * most [SEARCH_POSITION_WAIT], to look around where the patient is.
  *
  * @param routeRepository finds the walking routes.
  * @param locationUpdatesRepository gives the patient's position, and whether they allowed it.
@@ -319,10 +331,14 @@ class GuidanceViewModel(
     searchJob = viewModelScope.launch { searchPlaces(query) }
   }
 
-  /** Shows the places found for [query]. A newer search cancels this one before it shows. */
+  /**
+   * Shows the places found for [query], looking first around where the patient is: they walk from
+   * there. Without their position, it looks around the circle's saved places. A newer search
+   * cancels this one before it shows.
+   */
   private suspend fun searchPlaces(query: String) {
     placeSearchRepository
-        .search(query)
+        .searchNear(query, near = patientPositionOrNull() ?: savedPlacesCenter())
         .onSuccess { places ->
           val found = places.mapIndexedNotNull { index, place ->
             place.toSearchResult(index, query)
@@ -338,6 +354,46 @@ class GuidanceViewModel(
           }
         }
   }
+
+  /**
+   * Where the patient is, to search around: the first position the phone gives within
+   * [SEARCH_POSITION_WAIT], however imprecise, as the search only looks around it first. Null
+   * without the permission, with the location off, or when no position comes in time. The GPS stops
+   * as soon as a position comes.
+   */
+  private suspend fun patientPositionOrNull(): GeoLocation? {
+    if (
+        !locationUpdatesRepository.hasPermission() || !locationUpdatesRepository.isLocationEnabled()
+    ) {
+      return null
+    }
+    return try {
+      withTimeoutOrNull(SEARCH_POSITION_WAIT) {
+            locationUpdatesRepository
+                .observeLocation()
+                .filterIsInstance<LocationUpdate.Position>()
+                .first()
+                .position
+          }
+          ?.let { GeoLocation(lat = it.lat, lng = it.lng) }
+    } catch (e: CancellationException) {
+      throw e
+    } catch (e: Exception) {
+      // The search still works without it, around the saved places
+      Log.w(TAG, "No position to search around", e)
+      null
+    }
+  }
+
+  /**
+   * The middle of the circle's saved places, to search around when the patient's position isn't
+   * known.
+   */
+  private fun savedPlacesCenter(): GeoLocation? =
+      _uiState.value.destinations
+          .filter { it.kind == GuidanceDestinationKind.SAVED_PLACE }
+          .map { GeoLocation(lat = it.point.lat, lng = it.point.lng) }
+          .centerOrNull()
 
   /**
    * Finds the route to [destination] from the patient's position, to confirm before starting. Stops
@@ -706,12 +762,13 @@ private fun MediaMarker.toDestination(): GuidanceDestination? =
 
 /**
  * A search result, named by what the patient searched for: "EPFL" means more to them than the
- * place's address, which is kept to tell results apart. So one without an address is left out: it
- * would look the same as the others.
+ * place's own name ("EPFL - Swiss Federal Technology Institute of Lausanne"), and its address is
+ * kept to tell results apart. So one without an address is left out: it would look the same as the
+ * others.
  */
-private fun GeoLocation.toSearchResult(index: Int, query: String): GuidanceDestination? {
-  val point = toRoutePointOrNull()
-  val address = placeName?.takeIf { it.isNotBlank() }
+private fun FoundPlace.toSearchResult(index: Int, query: String): GuidanceDestination? {
+  val point = location.toRoutePointOrNull()
+  val address = address?.takeIf { it.isNotBlank() }
   if (point == null || address == null) return null
   return GuidanceDestination(
       index.toString(),

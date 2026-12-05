@@ -1,6 +1,7 @@
 // Written by MeiliV, with assistance from OpenAI Codex.
 // Modified by Neha Chakraborty, with assistance from Claude (Anthropic) via Claude Code.
 // Modified by MeiliV, with assistance from OpenAI Codex.
+// Modified by Neha Chakraborty, with assistance from Claude (Anthropic) via Claude Code.
 
 package com.github.se.amber.ui.map
 
@@ -45,6 +46,7 @@ import androidx.compose.ui.tooling.preview.Preview
 import com.github.se.amber.R
 import com.github.se.amber.model.circle.CareCircle
 import com.github.se.amber.model.location.DevicePosition
+import com.github.se.amber.model.location.FoundPlace
 import com.github.se.amber.model.location.GeoLocation
 import com.github.se.amber.model.location.MediaMarker
 import com.github.se.amber.model.media.MediaItem
@@ -210,6 +212,7 @@ object MapTestTags {
   const val SEARCH = "map_search"
   const val SEARCH_POPUP = "map_search_popup"
   const val SUGGESTION = "map_search_suggestion"
+  const val SUGGESTION_ADDRESS = "map_search_suggestion_address"
   const val POSITION_CARD = "map_position_card"
   const val RECENTER = "map_recenter"
   const val GO_SOMEWHERE = "map_go_somewhere"
@@ -298,7 +301,7 @@ internal fun MapSearchField(
             else ->
                 state.suggestions.forEachIndexed { index, place ->
                   if (index > 0) HorizontalDivider(thickness = DIVIDER_THICKNESS)
-                  MapPlaceSuggestion(place = place, onClick = { onSuggestionClick(place) })
+                  MapPlaceSuggestion(place = place, onClick = { onSuggestionClick(place.location) })
                 }
           }
         }
@@ -312,12 +315,16 @@ internal fun MapSearchField(
  *
  * [onClick] leaves selection and camera movement to the parent screen.
  *
- * @param place Suggestion whose name is shown in the row.
+ * @param place Suggestion whose name is shown in the row, with its address under it to tell apart
+ *   places of the same name.
  * @param onClick Called when the user taps this suggestion.
  */
 @NonRestartableComposable
 @Composable
-internal fun MapPlaceSuggestion(place: GeoLocation = GeoLocation(), onClick: () -> Unit = {}) {
+internal fun MapPlaceSuggestion(
+    place: FoundPlace = FoundPlace(GeoLocation()),
+    onClick: () -> Unit = {},
+) {
   Row(
       modifier =
           Modifier.fillMaxWidth()
@@ -328,7 +335,17 @@ internal fun MapPlaceSuggestion(place: GeoLocation = GeoLocation(), onClick: () 
       verticalAlignment = Alignment.CenterVertically,
   ) {
     Icon(Icons.Outlined.Place, contentDescription = null)
-    Text(place.placeName.orEmpty(), style = MaterialTheme.typography.bodyMedium)
+    Column {
+      Text(place.location.placeName.orEmpty(), style = MaterialTheme.typography.bodyMedium)
+      place.address?.let {
+        Text(
+            it,
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.testTag(MapTestTags.SUGGESTION_ADDRESS),
+        )
+      }
+    }
   }
 }
 

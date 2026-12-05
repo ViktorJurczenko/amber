@@ -6,8 +6,8 @@ const {callableModule, resetState, state, storedFirestore} = require("./support/
 const {expectHttpsError} = require("./support/assertions");
 
 /**
- * The places the function returns, as the app reads them. The app's place search test should read
- * the same file once it calls the function, so both sides agree on the format.
+ * The places the function returns, as the app reads them. FirebasePlaceSearchRepositoryTest reads
+ * the same file, so both sides agree on the format.
  */
 const {places: PLACES} = require("./fixtures/placeSearch.json");
 
