@@ -1,7 +1,8 @@
 // Written by Neha Chakraborty, with assistance from Claude (Anthropic) via Claude Code.
 const { HttpsError, onCall } = require("firebase-functions/v2/https");
 const { defineSecret } = require("firebase-functions/params");
-const { db } = require("./firebase");
+const { countDailyCall } = require("./dailyLimit");
+const { isValidPoint } = require("./points");
 
 /** The Routes API key. It stays on the server, so the app never holds it. */
 const routesApiKey = defineSecret("ROUTES_API_KEY");
@@ -35,9 +36,6 @@ function routeCallsPath(uid) {
   return `walkingRouteCalls/${uid}`;
 }
 
-const MAX_LATITUDE = 90;
-const MAX_LONGITUDE = 180;
-
 /** Only what guidance uses: the API bills and sends less with a narrow mask. */
 const FIELD_MASK = [
   "routes.distanceMeters",
@@ -48,19 +46,6 @@ const FIELD_MASK = [
   "routes.legs.steps.startLocation",
   "routes.legs.steps.endLocation",
 ].join(",");
-
-/**
- * @param {unknown} point what the app sent
- * @returns {boolean} whether it is exactly `{lat, lng}`, two numbers in range
- */
-function isValidPoint(point) {
-  return point !== null
-    && typeof point === "object"
-    && !Array.isArray(point)
-    && Object.keys(point).length === 2
-    && Number.isFinite(point.lat) && Math.abs(point.lat) <= MAX_LATITUDE
-    && Number.isFinite(point.lng) && Math.abs(point.lng) <= MAX_LONGITUDE;
-}
 
 /**
  * @param {unknown} data what the app sent
@@ -111,28 +96,6 @@ function toRoute(route) {
       end: toPoint(step.endLocation),
     })),
   };
-}
-
-/**
- * Counts one more call of today for `uid`, or refuses it once they reached DAILY_ROUTE_LIMIT. The
- * count starts again each day.
- * @param {string} uid the caller
- * @throws {HttpsError} resource-exhausted with reason DAILY_LIMIT once the limit is reached
- */
-async function countCall(uid) {
-  // "2026-11-25": the day in UTC
-  const today = new Date().toISOString().split("T")[0];
-  const reference = db.doc(routeCallsPath(uid));
-  await db.runTransaction(async (transaction) => {
-    const calls = (await transaction.get(reference)).data();
-    const count = calls?.day === today ? calls.count : 0;
-    if (count >= DAILY_ROUTE_LIMIT) {
-      throw new HttpsError("resource-exhausted", "Too many routes asked for today", {
-        reason: "DAILY_LIMIT",
-      });
-    }
-    transaction.set(reference, { day: today, count: count + 1 });
-  });
 }
 
 /**
@@ -196,7 +159,7 @@ const getWalkingRoute = onCall(options, async (request) => {
     throw new HttpsError("invalid-argument", "A valid origin and destination are required");
   }
   // after the checks: a refused request costs nothing, so it doesn't count
-  await countCall(request.auth.uid);
+  await countDailyCall(routeCallsPath(request.auth.uid), DAILY_ROUTE_LIMIT, "Too many routes asked for today");
   const route = await fetchRoute(request.data.origin, request.data.destination);
   if (!route?.polyline?.geoJsonLinestring?.coordinates?.length) {
     throw new HttpsError("not-found", "No walking route was found", { reason: "NO_ROUTE" });

@@ -314,7 +314,8 @@ function callableModule({firestore = recordingFirestore()} = {}) {
     if (request === "firebase-functions/params") {
       return {
         defineString: () => ({value: () => state.bucketLocation}),
-        defineSecret: () => ({value: () => "test-routes-key"}),
+        // each secret has its own value, so a test can check a function sends its own key
+        defineSecret: (name) => ({value: () => `test-${name}`}),
       };
     }
     if (request === "firebase-functions/v2/https") {

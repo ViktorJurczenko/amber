@@ -44,6 +44,8 @@ function setupAccounts() {
     "users/gone": {uid: "gone", role: "CAREGIVER", circleIds: ["shared", "alone"]},
     "walkingRouteCalls/gone": {day: "2026-11-25", count: 3},
     "walkingRouteCalls/other": {day: "2026-11-25", count: 1},
+    "placeSearchCalls/gone": {day: "2026-11-25", count: 12},
+    "placeSearchCalls/other": {day: "2026-11-25", count: 4},
     "users/other": {uid: "other", role: "CAREGIVER", circleIds: ["shared", "unrelated"]},
     "users/patient": {uid: "patient", role: "PATIENT", circleIds: ["shared"]},
     "careCircles/shared": {

@@ -1,0 +1,22 @@
+{
+  "places": [
+    {
+      "name": "Migros",
+      "address": "Rue de Lausanne 25, 1020 Renens, Switzerland",
+      "lat": 46.5372,
+      "lng": 6.588
+    },
+    {
+      "name": "EPFL",
+      "address": "Route Cantonale, 1015 Lausanne, Switzerland",
+      "lat": 46.5191,
+      "lng": 6.5668
+    },
+    {
+      "name": "Chalet Bellevue",
+      "address": null,
+      "lat": 46.4312,
+      "lng": 7.1045
+    }
+  ]
+}

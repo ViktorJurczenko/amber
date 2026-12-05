@@ -16,8 +16,7 @@ const DESTINATION = ROUTE.steps.at(-1).end;
 const REQUEST = {origin: ORIGIN, destination: DESTINATION};
 const SIGNED_IN = {uid: "patient-1"};
 
-const MAX_LATITUDE = 90;
-const MAX_LONGITUDE = 180;
+const {MAX_LATITUDE, MAX_LONGITUDE} = require("../src/points");
 
 /** How long the app waits for the function: CALL_TIMEOUT_SECONDS in FirebaseRouteRepository. */
 const APP_CALL_TIMEOUT_MS = 20_000;
@@ -155,7 +154,7 @@ test("asks for a walking route with the server's key and returns it as the app r
   const {url, init} = sentRequest(fetch);
   assert.equal(url, "https://routes.googleapis.com/directions/v2:computeRoutes");
   const {"X-Goog-FieldMask": mask, ...headers} = init.headers;
-  assert.deepEqual(headers, {"Content-Type": "application/json", "X-Goog-Api-Key": "test-routes-key"});
+  assert.deepEqual(headers, {"Content-Type": "application/json", "X-Goog-Api-Key": "test-ROUTES_API_KEY"});
   assert.deepEqual(mask.split(",").sort(), [...FIELD_MASK].sort());
   // Without GeoJSON, Google would send an encoded line, and every route would be "no route"
   assert.deepEqual(JSON.parse(init.body), {

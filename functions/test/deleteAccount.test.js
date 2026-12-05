@@ -149,6 +149,7 @@ test("deleteAccount leaves no trace of a caregiver and changes nobody else's dat
     "users/other",
     "users/patient",
     "walkingRouteCalls/other",
+    "placeSearchCalls/other",
     "careCircles/unrelated",
     "careCircles/unrelated/media/photo",
     "careCircles/shared/appointments/physio",
